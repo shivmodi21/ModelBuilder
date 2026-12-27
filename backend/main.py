@@ -1,5 +1,7 @@
 import json
 import uuid
+from contextlib import asynccontextmanager
+
 import pandas as pd
 from io import BytesIO
 
@@ -23,23 +25,23 @@ from .config import (
 
 from .run_model import (
     train_model,
-    save_trained_model,
-    load_saved_model,
     predict,
 )
 
-from .json_handler import (
-    create_metadata,
-    get_model_path,
-    list_metadata,
-    get_metadata,
-    delete_model,
-    create_model_id,
+from .storage import (
+    close_cloud_clients,
+    get_storage,
+    init_cloud_clients,
+)
+from .storage.r2_api_errors import (
+    R2_LIMIT_ERRORS,
+    handle_storage_exception,
+    raise_r2_limit_api_error,
 )
 
 from .dataset_analysis import analyze_dataset
 from .validate_dataset import validate_dataset
-from .error_handler import api_error
+from .error_handler import api_error, storage_api_error
 
 
 # =========================================================
@@ -47,6 +49,17 @@ from .error_handler import api_error
 # =========================================================
 
 trained_models = {}
+
+
+@asynccontextmanager
+async def lifespan(application: FastAPI):
+    mongo_client, s3_client = init_cloud_clients()
+    application.state.mongo_client = mongo_client
+    application.state.s3_client = s3_client
+    application.state.storage = get_storage(mongo_client, s3_client)
+    yield
+    close_cloud_clients(mongo_client)
+
 
 # =========================================================
 # APPLICATION
@@ -56,6 +69,7 @@ app = FastAPI(
     title=API_TITLE,
     description=API_DESCRIPTION,
     version=API_VERSION,
+    lifespan=lifespan,
 )
 
 
@@ -104,8 +118,37 @@ def health_check():
 @app.get("/api/models")
 def get_models():
 
+    try:
+        models = app.state.storage.list_metadata()
+    except Exception as error:
+        storage_api_error(
+            code="STORAGE_LIST_FAILED",
+            title="Unable to Load Models",
+            error=error,
+        )
+
+    payload = {"models": models}
+    usage_report = app.state.storage.get_r2_usage_report()
+    if usage_report is not None:
+        payload["usage"] = usage_report["usage"]
+        payload["usage_alerts"] = usage_report["alerts"]
+
+    return payload
+
+
+@app.get("/api/storage/usage")
+def storage_usage():
+    report = app.state.storage.get_r2_usage_report()
+    if report is None:
+        return {
+            "cloud": False,
+            "usage": None,
+            "usage_alerts": [],
+        }
+
     return {
-        "models": list_metadata()
+        "cloud": True,
+        **report,
     }
 
 
@@ -116,7 +159,14 @@ def get_models():
 @app.get("/api/models/{model_id}")
 def get_model(model_id: str):
 
-    metadata = get_metadata(model_id)
+    try:
+        metadata = app.state.storage.get_metadata(model_id)
+    except Exception as error:
+        storage_api_error(
+            code="STORAGE_METADATA_READ_FAILED",
+            title="Unable to Read Model Metadata",
+            error=error,
+        )
 
     if metadata is None:
         api_error(
@@ -135,7 +185,14 @@ def get_model(model_id: str):
 @app.delete("/api/models/{model_id}")
 def delete_saved_model(model_id: str):
 
-    deleted = delete_model(model_id)
+    try:
+        deleted = app.state.storage.delete_model(model_id)
+    except Exception as error:
+        handle_storage_exception(
+            error,
+            code="STORAGE_DELETE_FAILED",
+            title="Unable to Delete Model",
+        )
 
     if not deleted:
         api_error(
@@ -570,10 +627,11 @@ async def save_model_endpoint(training_id: str = Form(...),):
         )
 
     training = trained_models[training_id]
+    storage = app.state.storage
 
     # Create model ID
     try:
-        model_id = create_model_id(training["model_name"])
+        model_id = storage.create_model_id(training["model_name"])
     except ValueError as error:
         api_error(
             status_code=400,
@@ -581,10 +639,18 @@ async def save_model_endpoint(training_id: str = Form(...),):
             title="Invalid Model Name",
             message=str(error)
         )
+    except Exception as error:
+        storage_api_error(
+            code="STORAGE_RESERVE_ID_FAILED",
+            title="Unable to Reserve Model ID",
+            error=error,
+        )
+
+    model_file = f"{model_id}.pkl"
 
     # Save model
     try:
-        model_path = save_trained_model(model=training["model_pipeline"], model_id=model_id,)
+        storage.save_model_file(model=training["model_pipeline"], model_id=model_id)
     except FileExistsError as error:
         api_error(
             status_code=409,
@@ -592,6 +658,8 @@ async def save_model_endpoint(training_id: str = Form(...),):
             title="Model Already Exists",
             message=str(error)
         )
+    except R2_LIMIT_ERRORS as error:
+        raise_r2_limit_api_error(error)
     except Exception as error:
         api_error(
             status_code=500,
@@ -602,9 +670,9 @@ async def save_model_endpoint(training_id: str = Form(...),):
 
     # Save metadata
     try:
-        metadata = create_metadata(
+        metadata = storage.create_metadata(
             model_name=training["model_name"],
-            model_file=model_path.name,
+            model_file=model_file,
             model=training["model"],
             features=training["features"],
             target=training["target"],
@@ -613,6 +681,7 @@ async def save_model_endpoint(training_id: str = Form(...),):
             model_id=model_id,
         )
     except ValueError as error:
+        storage.delete_model_file_only(model_id)
         api_error(
             status_code=400,
             code="MODEL_METADATA_INVALID",
@@ -620,12 +689,7 @@ async def save_model_endpoint(training_id: str = Form(...),):
             message=str(error),
         )
     except FileExistsError as error:
-        # If metadata already exists but the model was
-        # successfully written, remove the model so we
-        # don't leave an inconsistent state.
-        if model_path.exists():
-            model_path.unlink()
-
+        storage.delete_model_file_only(model_id)
         api_error(
             status_code=409,
             code="MODEL_METADATA_ALREADY_EXISTS",
@@ -633,6 +697,7 @@ async def save_model_endpoint(training_id: str = Form(...),):
             message=str(error)
         )
     except Exception as error:
+        storage.delete_model_file_only(model_id)
         api_error(
             status_code=500,
             code="MODEL_METADATA_SAVE_FAILED",
@@ -643,12 +708,16 @@ async def save_model_endpoint(training_id: str = Form(...),):
     # Remove temporary training object
     del trained_models[training_id]
 
-    # Response
-    return {
+    response = {
         "success": True,
         "message": "Model saved successfully.",
         "model": metadata,
     }
+    usage_report = storage.get_r2_usage_report()
+    if usage_report is not None:
+        response["usage"] = usage_report["usage"]
+        response["usage_alerts"] = usage_report["alerts"]
+    return response
 
 
 # =========================================================
@@ -657,8 +726,17 @@ async def save_model_endpoint(training_id: str = Form(...),):
 
 @app.post("/api/predict")
 async def predict_endpoint(model_id: str = Form(...), input_data: str = Form(...),):
+    storage = app.state.storage
+
     # Get model metadata
-    metadata = get_metadata(model_id)
+    try:
+        metadata = storage.get_metadata(model_id)
+    except Exception as error:
+        storage_api_error(
+            code="STORAGE_METADATA_READ_FAILED",
+            title="Unable to Read Model Metadata",
+            error=error,
+        )
 
     if metadata is None:
         api_error(
@@ -699,8 +777,7 @@ async def predict_endpoint(model_id: str = Form(...), input_data: str = Form(...
 
     # Load model
     try:
-        model_path = get_model_path(model_id)
-        model = load_saved_model(model_path)
+        model = storage.load_model_file(model_id)
     except FileNotFoundError:
         api_error(
             status_code=404,
@@ -708,6 +785,8 @@ async def predict_endpoint(model_id: str = Form(...), input_data: str = Form(...
             title="Model File Missing",
             message="The model record exists, but its model file could not be found. Retrain and save the model again."
         )
+    except R2_LIMIT_ERRORS as error:
+        raise_r2_limit_api_error(error)
     except Exception as error:
         api_error(
             status_code=500,

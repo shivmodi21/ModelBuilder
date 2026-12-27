@@ -1390,6 +1390,59 @@ select {
 
 
 /* -----------------------------------------
+   R2 storage usage alerts
+----------------------------------------- */
+
+.storage-usage-alerts {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    margin: 12px 0 16px;
+}
+
+.storage-usage-summary {
+    margin: 0;
+    font-size: 0.78rem;
+    color: var(--text-secondary, #8b949e);
+}
+
+.storage-alert {
+    padding: 14px 16px;
+    border-radius: 8px;
+    border: 1px solid rgba(210, 153, 34, 0.35);
+    background: var(--warning-background);
+}
+
+.storage-alert-warning .storage-alert-title {
+    color: var(--warning);
+}
+
+.storage-alert-critical {
+    border-color: rgba(248, 81, 73, 0.4);
+    background: rgba(248, 81, 73, 0.08);
+}
+
+.storage-alert-critical .storage-alert-title {
+    color: var(--error);
+}
+
+.storage-alert-title {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 6px;
+    font-size: 0.82rem;
+    font-weight: 600;
+}
+
+.storage-alert-message {
+    margin: 0;
+    font-size: 0.8rem;
+    line-height: 1.45;
+    color: inherit;
+}
+
+/* -----------------------------------------
    Validation warnings
 ----------------------------------------- */
 

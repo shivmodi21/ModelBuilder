@@ -570,6 +570,7 @@ const tabPanels = document.querySelectorAll(".tab-panel");
 const modelsStatus = document.getElementById("models-status");
 const modelsResult = document.getElementById("models-result");
 const modelsError = document.getElementById("models-error");
+const modelsUsageAlerts = document.getElementById("models-usage-alerts");
 
 const predictionPanel = document.getElementById("prediction-panel");
 const predictionModelName = document.getElementById("prediction-model-name");
@@ -645,6 +646,7 @@ const saveModelButton = document.getElementById("save-model");
 const saveModelStatus = document.getElementById("save-model-status");
 const saveModelResult = document.getElementById("save-model-result");
 const saveModelError = document.getElementById("save-model-error");
+const saveModelUsageAlerts = document.getElementById("save-model-usage-alerts");
 
 // APPLICATION STATE
 const inputFields = [];
@@ -720,6 +722,17 @@ function extractAPIError(result, fallbackMessage = "An unexpected error occurred
             title: apiError.title || "Task Failed",
             message: apiError.message || fallbackMessage,
             details: apiError.details ?? null
+        };
+    }
+
+    const detail = result?.detail;
+
+    if (typeof detail === "string" && detail.trim()) {
+        return {
+            code: "",
+            title: "Task Failed",
+            message: detail.trim(),
+            details: null
         };
     }
 
@@ -898,6 +911,108 @@ function createTaskErrorHTML(error, iconClass = "fa-circle-exclamation") {
 }
 
 // =========================================================
+// R2 STORAGE USAGE ALERTS
+// =========================================================
+
+function formatStorageBytes(bytes) {
+    const value = Number(bytes);
+
+    if (!Number.isFinite(value)) {
+        return "—";
+    }
+
+    const gigabytes = value / (1024 ** 3);
+
+    if (gigabytes >= 1) {
+        return `${gigabytes.toFixed(2)} GB`;
+    }
+
+    return `${(value / (1024 ** 2)).toFixed(1)} MB`;
+}
+
+function createStorageAlertHTML(alert) {
+    const isCritical = alert.level === "critical";
+    const alertClass = isCritical
+        ? "storage-alert storage-alert-critical"
+        : "storage-alert storage-alert-warning";
+    const icon = isCritical ? "fa-circle-exclamation" : "fa-triangle-exclamation";
+
+    return `
+        <div class="${alertClass}">
+            <div class="storage-alert-title">
+                <i class="fa-solid ${icon}" aria-hidden="true"></i>
+                ${escapeHTML(alert.title || "Storage notice")}
+            </div>
+            <p class="storage-alert-message">
+                ${escapeHTML(alert.message || "")}
+            </p>
+        </div>
+    `;
+}
+
+function renderStorageUsageAlerts(container, alerts, usage) {
+    if (!container) {
+        return;
+    }
+
+    if (!Array.isArray(alerts) || alerts.length === 0) {
+        container.innerHTML = "";
+        container.classList.add("hidden");
+        return;
+    }
+
+    const summary = usage
+        ? `
+            <p class="storage-usage-summary">
+                R2 usage — Storage: ${formatStorageBytes(usage.storage_bytes)}
+                · Class A: ${Number(usage.class_a_month).toLocaleString()}
+                · Class B: ${Number(usage.class_b_month).toLocaleString()}
+            </p>
+        `
+        : "";
+
+    container.innerHTML = `${summary}${alerts.map(createStorageAlertHTML).join("")}`;
+    container.classList.remove("hidden");
+}
+
+function applyUploadBlockState(usage) {
+    if (!saveModelButton || !currentTrainingId) {
+        return;
+    }
+
+    if (usage?.uploads_blocked) {
+        saveModelButton.disabled = true;
+        saveModelButton.title =
+            "Uploads are disabled: storage is critical (7.5 GB+) or the monthly Class A limit was reached.";
+        return;
+    }
+
+    saveModelButton.disabled = false;
+    saveModelButton.title = "";
+}
+
+async function refreshTrainStorageUsageAlerts() {
+    try {
+        const response = await fetch("/api/storage/usage");
+        const result = await response.json();
+
+        if (!response.ok || !result.cloud) {
+            renderStorageUsageAlerts(saveModelUsageAlerts, [], null);
+            return;
+        }
+
+        renderStorageUsageAlerts(
+            saveModelUsageAlerts,
+            result.alerts || result.usage_alerts || [],
+            result.usage
+        );
+        applyUploadBlockState(result.usage);
+    } catch (error) {
+        console.error("Storage usage error:", error);
+    }
+}
+
+// =========================================================
 // MODEL MANAGEMENT
 // =========================================================
 
@@ -923,6 +1038,11 @@ async function loadModels() {
             return;
         }
 
+        renderStorageUsageAlerts(
+            modelsUsageAlerts,
+            result.usage_alerts || [],
+            result.usage
+        );
         renderModels(result.models);
     } catch (error) {
         console.error("Model loading error:", error);
@@ -941,13 +1061,13 @@ async function loadModels() {
     }
 }
 
-function displayModelsError(result) {
+function displayModelsError(result, fallbackMessage = "Unable to load models.") {
 
     if (!modelsStatus || !modelsResult || !modelsError) {
         return;
     }
 
-    const error = extractAPIError(result, "Unable to load models.");
+    const error = extractAPIError(result, fallbackMessage);
 
     modelsError.innerHTML = `
         ${createTaskErrorHTML(error, "fa-database")}
@@ -1260,19 +1380,34 @@ function attachModelCardEvents() {
 
 // OPEN MODEL
 async function openModel(modelId) {
+    if (!predictionPanel.classList.contains("hidden")) {
+        closePredictionPanel();
+    }
+
     try {
         const response = await fetch(`/api/models/${encodeURIComponent(modelId)}`);
         const model = await response.json();
 
         if (!response.ok) {
-            throw new Error(model.detail || "Unable to load model.");
+            displayModelsError(model, "Unable to open model.");
+            return;
         }
 
         selectedModel = model;
         renderPredictionForm(model);
     } catch (error) {
         console.error("Model loading error:", error);
-        alert(`Unable to load model: ${error.message}`);
+        displayModelsError({
+            detail: {
+                success: false,
+                error: {
+                    code: "CLIENT_MODEL_OPEN_ERROR",
+                    title: "Unable to Open Model",
+                    message: error.message || "An unexpected error occurred while opening the model.",
+                    details: null
+                }
+            }
+        }, "Unable to open model.");
     }
 }
 
@@ -1294,14 +1429,25 @@ async function deleteModel(modelId) {
         const result = await response.json();
 
         if (!response.ok) {
-            throw new Error(result.detail || "Unable to delete model.");
+            displayModelsError(result, "Unable to delete model.");
+            return;
         }
 
         // Refresh the model list
         await loadModels();
     } catch (error) {
         console.error("Delete model error:", error);
-        alert(`Unable to delete model: ${error.message}`);
+        displayModelsError({
+            detail: {
+                success: false,
+                error: {
+                    code: "CLIENT_MODEL_DELETE_ERROR",
+                    title: "Unable to Delete Model",
+                    message: error.message || "An unexpected error occurred while deleting the model.",
+                    details: null
+                }
+            }
+        }, "Unable to delete model.");
     }
 }
 
@@ -4760,6 +4906,8 @@ trainModelButton.addEventListener("click", async () => {
             // Display metrics
             displayTrainingResult(result);
 
+            await refreshTrainStorageUsageAlerts();
+
         } catch (error) {
             console.error("Training error:", error);
             displayTrainingError({
@@ -4852,6 +5000,12 @@ saveModelButton.addEventListener("click", async () => {
                 Model has been saved and is now available in the Models tab
             `;
             showTaskResult(saveModelStatus, saveModelResult, saveModelError);
+
+            renderStorageUsageAlerts(
+                saveModelUsageAlerts,
+                result.usage_alerts || [],
+                result.usage
+            );
 
             // Model is no longer temporary
             currentTrainingId = null;

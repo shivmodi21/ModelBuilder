@@ -80,6 +80,12 @@
                 </div>
 
                 <div
+                    id="models-usage-alerts"
+                    class="storage-usage-alerts hidden"
+                    aria-live="polite">
+                </div>
+
+                <div
                     id="models-result"
                     class="models-result hidden">
                 </div>
@@ -1100,6 +1106,12 @@
                             <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
                             Training complete. Review the validation and test metrics, then save to accept this model.
                         </p>
+
+                        <div
+                            id="save-model-usage-alerts"
+                            class="storage-usage-alerts hidden"
+                            aria-live="polite">
+                        </div>
 
                         <button
                             type="button"

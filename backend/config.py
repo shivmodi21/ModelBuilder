@@ -1,4 +1,9 @@
+import os
 from pathlib import Path
+
+from dotenv import load_dotenv
+
+load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
 
 # =========================================================
@@ -16,6 +21,64 @@ METADATA_DIR = MODELS_DIR / "metadata"
 MODELS_DIR.mkdir(exist_ok=True)
 
 METADATA_DIR.mkdir(exist_ok=True)
+
+
+# =========================================================
+# CLOUD STORAGE (MongoDB + Cloudflare R2)
+# =========================================================
+
+MONGODB_URI = os.getenv("MONGODB_URI", "").strip()
+MONGODB_DB_NAME = os.getenv("MONGODB_DB_NAME", "model_builder").strip() or "model_builder"
+_mongodb_metadata_collection = (
+    os.getenv("MONGODB_METADATA_COLLECTION", "").strip()
+    or os.getenv("MONGODB_MODELS_COLLECTION", "").strip()
+)
+MONGODB_METADATA_COLLECTION = _mongodb_metadata_collection or "metadata"
+# Backwards-compatible alias (used in docs / older .env files).
+MONGODB_MODELS_COLLECTION = MONGODB_METADATA_COLLECTION
+
+R2_ACCOUNT_ID = os.getenv("R2_ACCOUNT_ID", "").strip()
+R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "").strip()
+R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "").strip()
+R2_BUCKET_NAME = os.getenv("R2_BUCKET_NAME", "").strip()
+
+_default_r2_endpoint = (
+    f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
+    if R2_ACCOUNT_ID
+    else ""
+)
+R2_ENDPOINT_URL = (os.getenv("R2_ENDPOINT_URL", _default_r2_endpoint).strip() or _default_r2_endpoint)
+
+
+def use_cloud_storage() -> bool:
+    """Use MongoDB + R2 when all required cloud settings are present."""
+    return bool(
+        MONGODB_URI
+        and R2_ACCESS_KEY_ID
+        and R2_SECRET_ACCESS_KEY
+        and R2_BUCKET_NAME
+    )
+
+
+R2_MODELS_KEY_PREFIX = "models/"
+
+# Cloudflare R2 free-tier application caps
+R2_APPLICATION_QUOTA_BYTES = 8 * 1024 * 1024 * 1024  # 8 GB — maximum total storage
+R2_MAX_MODEL_FILE_BYTES = 100 * 1024 * 1024  # 100 MB — maximum individual upload
+
+R2_STORAGE_WARNING_BYTES = 7 * 1024 * 1024 * 1024  # 7 GB — warn before limit
+R2_STORAGE_CRITICAL_BYTES = int(7.5 * 1024 * 1024 * 1024)  # 7.5 GB — block new uploads
+
+R2_CLASS_A_MONTHLY_LIMIT = 800_000
+R2_CLASS_A_WARNING_OPS = 700_000
+
+R2_CLASS_B_MONTHLY_LIMIT = 8_000_000
+R2_CLASS_B_WARNING_OPS = 7_000_000
+
+
+def model_storage_key(model_id: str) -> str:
+    """R2 object key for a saved model pipeline."""
+    return f"{R2_MODELS_KEY_PREFIX}{model_id}.pkl"
 
 
 # =========================================================

@@ -20,3 +20,20 @@ def api_error(
             },
         },
     )
+
+
+def storage_api_error(
+    *,
+    code: str,
+    title: str,
+    error: Exception,
+    status_code: int = 500,
+):
+    """Map MongoDB/R2/filesystem failures to the standard API error shape."""
+    message = str(error).strip() or title
+    api_error(
+        status_code=status_code,
+        code=code,
+        title=title,
+        message=message,
+    )
