@@ -10,6 +10,8 @@ from ..config import (
     model_storage_key,
 )
 from ..json_handler import sanitize_model_id
+from . import mongo_storage_stats, mongo_usage
+from .mongo_server_errors import raise_if_storage_quota
 
 
 def _collection(client: MongoClient) -> Collection:
@@ -57,11 +59,25 @@ def create_metadata(
         "deletable": True,
     }
 
+    metadata["content_bytes"] = 0
+    content_bytes = mongo_storage_stats.estimate_document_bytes(metadata)
+    metadata["content_bytes"] = content_bytes
+    content_bytes = mongo_storage_stats.estimate_document_bytes(metadata)
+    metadata["content_bytes"] = content_bytes
+
+    stats = mongo_storage_stats.get_stats(client)
+    mongo_usage.uploads_allowed_at_bytes(stats["bytes_used"], content_bytes)
+
     try:
         _collection(client).insert_one(metadata)
     except DuplicateKeyError as error:
         raise FileExistsError(f"Metadata for model '{model_id}' already exists.") from error
+    except Exception as error:
+        raise_if_storage_quota(error)
+        mongo_storage_stats.reconcile_storage_bytes(client)
+        raise
 
+    mongo_storage_stats.record_bytes_delta(client, content_bytes)
     return metadata
 
 
@@ -78,7 +94,18 @@ def list_metadata(client: MongoClient) -> list:
 
 def delete_metadata(client: MongoClient, model_id: str) -> bool:
     model_id = sanitize_model_id(model_id)
-    result = _collection(client).delete_one({"model_id": model_id})
+    collection = _collection(client)
+    document = collection.find_one({"model_id": model_id})
+    if document is None:
+        return False
+
+    result = collection.delete_one({"model_id": model_id})
+    if result.deleted_count:
+        stored = document.get("content_bytes")
+        if stored is not None:
+            mongo_storage_stats.record_bytes_delta(client, -int(stored))
+        else:
+            mongo_storage_stats.reconcile_storage_bytes(client)
     return result.deleted_count > 0
 
 

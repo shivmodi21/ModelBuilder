@@ -911,7 +911,7 @@ function createTaskErrorHTML(error, iconClass = "fa-circle-exclamation") {
 }
 
 // =========================================================
-// R2 STORAGE USAGE ALERTS
+// MONGODB STORAGE USAGE ALERTS
 // =========================================================
 
 function formatStorageBytes(bytes) {
@@ -964,9 +964,8 @@ function renderStorageUsageAlerts(container, alerts, usage) {
     const summary = usage
         ? `
             <p class="storage-usage-summary">
-                R2 usage — Storage: ${formatStorageBytes(usage.storage_bytes)}
-                · Class A: ${Number(usage.class_a_month).toLocaleString()}
-                · Class B: ${Number(usage.class_b_month).toLocaleString()}
+                MongoDB storage: ${formatStorageBytes(usage.storage_bytes)}
+                of ${formatStorageBytes(usage.storage_limit_bytes)}
             </p>
         `
         : "";
@@ -983,7 +982,7 @@ function applyUploadBlockState(usage) {
     if (usage?.uploads_blocked) {
         saveModelButton.disabled = true;
         saveModelButton.title =
-            "Uploads are disabled: storage is critical (7.5 GB+) or the monthly Class A limit was reached.";
+            "Uploads are disabled: MongoDB storage is at the critical threshold (480 MB+ on free tier).";
         return;
     }
 

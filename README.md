@@ -372,45 +372,33 @@ models/
     └── model_name.json
 ```
 
-## Cloud storage (MongoDB + Cloudflare R2)
+## Cloud storage (MongoDB)
 
-When **all** of the following are set, metadata goes to **MongoDB** and `.pkl` pipelines go to **Cloudflare R2** (S3-compatible API):
+When `MONGODB_URI` is set, metadata (JSON-shaped documents) and `.pkl` pipelines are stored in **MongoDB**. Model binaries use **GridFS** (`MONGODB_MODEL_FILES_BUCKET`, default `model_files`).
 
 | Variable | Purpose |
 |----------|---------|
 | `MONGODB_URI` | MongoDB connection string (e.g. Atlas `mongodb+srv://...`) |
 | `MONGODB_DB_NAME` | Database name (default: `model_builder`) |
 | `MONGODB_METADATA_COLLECTION` | Metadata collection (default: `metadata`; legacy env: `MONGODB_MODELS_COLLECTION`) |
-| `R2_ACCESS_KEY_ID` | R2 API token access key |
-| `R2_SECRET_ACCESS_KEY` | R2 API token secret |
-| `R2_BUCKET_NAME` | R2 bucket name |
-| `R2_ACCOUNT_ID` | Used to build the default endpoint URL |
-| `R2_ENDPOINT_URL` | Optional; defaults to `https://<R2_ACCOUNT_ID>.r2.cloudflarestorage.com` |
+| `MONGODB_MODEL_FILES_BUCKET` | GridFS bucket for `.pkl` files (default: `model_files`) |
 
-R2 object keys use `models/{model_id}.pkl`. MongoDB documents use the same metadata shape as the local JSON files (plus `storage_key` in cloud mode).
+GridFS filenames use `models/{model_id}.pkl`. Metadata documents match local JSON shape (plus `storage_key` and `content_bytes` in cloud mode).
 
-**R2 limits (cloud only, aligned with R2 free-tier caps):**
+**Atlas M0 limits (cloud only, application-enforced):**
 
 | Setting | Limit | Purpose |
 | ------- | ----- | ------- |
-| Storage | **8 GB** | Maximum total stored model files |
-| Storage warning | **7 GB** | UI alert on Models / Train tabs |
-| Storage critical | **7.5 GB** | **Block new uploads** (deletes still allowed to free space) |
-| File size | **100 MB** | Maximum individual upload |
-| Class A | **800,000 / month** | **PutObject**, **ListObjects** — hard stop when exhausted |
-| Class A warning | **700,000 / month** | UI alert |
-| Class B | **8,000,000 / month** | **GetObject**, **HeadObject** — hard stop when exhausted |
-| Class B warning | **7,000,000 / month** | UI alert |
-| Free (R2) | — | **DeleteObject** — tracked but not counted against Class A/B |
+| Storage | **512 MB** | Maximum total metadata + model files |
+| Storage warning | **448 MB** | UI alert on Models / Train tabs |
+| Storage critical | **480 MB** | **Block new uploads** (deletes still allowed to free space) |
+| File size | **48 MB** | Maximum individual `.pkl` upload |
 
-Cloudflare also classifies other bucket/multipart APIs as Class A or B; this app only issues the five S3 calls above. See [`backend/storage/r2_operation_classes.py`](backend/storage/r2_operation_classes.py).
-
-`GET /api/models` and `GET /api/storage/usage` include `usage` and `usage_alerts` in cloud mode. Class A/B counters reset each UTC month (`storage_stats` in MongoDB). API errors: **403** `STORAGE_CRITICAL`, **413** file/quota, **429** Class A/B exhausted.
+`GET /api/models` and `GET /api/storage/usage` include `usage` and `usage_alerts` in cloud mode. Byte usage is tracked in `storage_stats` and reconciled on startup. API errors: **403** `STORAGE_CRITICAL`, **413** file/quota, **507** `MONGODB_STORAGE_EXHAUSTED` when Atlas rejects a write.
 
 **Setup sketch:**
 
-1. **MongoDB Atlas** — cluster, database user, network access, copy `MONGODB_URI`.
-2. **Cloudflare R2** — create a bucket, create an API token with read/write on that bucket, set the `R2_*` variables.
+1. **MongoDB Atlas** — M0 cluster, database user, network access, copy `MONGODB_URI` into `.env`.
 
 This is useful on hosts with ephemeral disks (for example Render), where local `models/` would not survive restarts.
 
@@ -531,7 +519,9 @@ ModelBuilder/
 │       ├── local_metadata.py
 │       ├── local_files.py
 │       ├── mongo_metadata.py
-│       └── r2_files.py
+│       ├── mongo_files.py
+│       ├── mongo_storage_stats.py
+│       └── mongo_usage.py
 │
 ├── models/
 │   ├── *.pkl
@@ -551,7 +541,7 @@ ModelBuilder/
 | `validate_dataset.py`       | Dataset/configuration validation                      |
 | `run_model.py`              | Preprocessing, training, evaluation, prediction       |
 | `json_handler.py`           | Local JSON metadata (used when cloud env is unset)   |
-| `storage/`                  | MongoDB + R2 or local disk persistence abstraction    |
+| `storage/`                  | MongoDB or local disk persistence abstraction           |
 
 The application configuration explicitly defines binary classification as the task and lists the supported models.
 

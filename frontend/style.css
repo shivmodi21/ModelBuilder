@@ -1390,7 +1390,7 @@ select {
 
 
 /* -----------------------------------------
-   R2 storage usage alerts
+   MongoDB storage usage alerts
 ----------------------------------------- */
 
 .storage-usage-alerts {

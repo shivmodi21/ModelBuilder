@@ -33,10 +33,10 @@ from .storage import (
     get_storage,
     init_cloud_clients,
 )
-from .storage.r2_api_errors import (
-    R2_LIMIT_ERRORS,
+from .storage.storage_api_errors import (
+    STORAGE_LIMIT_ERRORS,
     handle_storage_exception,
-    raise_r2_limit_api_error,
+    raise_storage_limit_api_error,
 )
 
 from .dataset_analysis import analyze_dataset
@@ -53,10 +53,9 @@ trained_models = {}
 
 @asynccontextmanager
 async def lifespan(application: FastAPI):
-    mongo_client, s3_client = init_cloud_clients()
+    mongo_client = init_cloud_clients()
     application.state.mongo_client = mongo_client
-    application.state.s3_client = s3_client
-    application.state.storage = get_storage(mongo_client, s3_client)
+    application.state.storage = get_storage(mongo_client)
     yield
     close_cloud_clients(mongo_client)
 
@@ -128,7 +127,7 @@ def get_models():
         )
 
     payload = {"models": models}
-    usage_report = app.state.storage.get_r2_usage_report()
+    usage_report = app.state.storage.get_storage_usage_report()
     if usage_report is not None:
         payload["usage"] = usage_report["usage"]
         payload["usage_alerts"] = usage_report["alerts"]
@@ -138,7 +137,7 @@ def get_models():
 
 @app.get("/api/storage/usage")
 def storage_usage():
-    report = app.state.storage.get_r2_usage_report()
+    report = app.state.storage.get_storage_usage_report()
     if report is None:
         return {
             "cloud": False,
@@ -658,8 +657,8 @@ async def save_model_endpoint(training_id: str = Form(...),):
             title="Model Already Exists",
             message=str(error)
         )
-    except R2_LIMIT_ERRORS as error:
-        raise_r2_limit_api_error(error)
+    except STORAGE_LIMIT_ERRORS as error:
+        raise_storage_limit_api_error(error)
     except Exception as error:
         api_error(
             status_code=500,
@@ -696,13 +695,15 @@ async def save_model_endpoint(training_id: str = Form(...),):
             title="Model Metadata Already Exists",
             message=str(error)
         )
+    except STORAGE_LIMIT_ERRORS as error:
+        storage.delete_model_file_only(model_id)
+        raise_storage_limit_api_error(error)
     except Exception as error:
         storage.delete_model_file_only(model_id)
-        api_error(
-            status_code=500,
+        handle_storage_exception(
+            error,
             code="MODEL_METADATA_SAVE_FAILED",
             title="Unable to Save Model Metadata",
-            message=str(error)
         )
 
     # Remove temporary training object
@@ -713,7 +714,7 @@ async def save_model_endpoint(training_id: str = Form(...),):
         "message": "Model saved successfully.",
         "model": metadata,
     }
-    usage_report = storage.get_r2_usage_report()
+    usage_report = storage.get_storage_usage_report()
     if usage_report is not None:
         response["usage"] = usage_report["usage"]
         response["usage_alerts"] = usage_report["alerts"]
@@ -785,8 +786,8 @@ async def predict_endpoint(model_id: str = Form(...), input_data: str = Form(...
             title="Model File Missing",
             message="The model record exists, but its model file could not be found. Retrain and save the model again."
         )
-    except R2_LIMIT_ERRORS as error:
-        raise_r2_limit_api_error(error)
+    except STORAGE_LIMIT_ERRORS as error:
+        raise_storage_limit_api_error(error)
     except Exception as error:
         api_error(
             status_code=500,

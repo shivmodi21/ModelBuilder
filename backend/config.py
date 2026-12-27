@@ -24,7 +24,7 @@ METADATA_DIR.mkdir(exist_ok=True)
 
 
 # =========================================================
-# CLOUD STORAGE (MongoDB + Cloudflare R2)
+# CLOUD STORAGE (MongoDB — metadata JSON docs + GridFS .pkl)
 # =========================================================
 
 MONGODB_URI = os.getenv("MONGODB_URI", "").strip()
@@ -36,49 +36,29 @@ _mongodb_metadata_collection = (
 MONGODB_METADATA_COLLECTION = _mongodb_metadata_collection or "metadata"
 # Backwards-compatible alias (used in docs / older .env files).
 MONGODB_MODELS_COLLECTION = MONGODB_METADATA_COLLECTION
-
-R2_ACCOUNT_ID = os.getenv("R2_ACCOUNT_ID", "").strip()
-R2_ACCESS_KEY_ID = os.getenv("R2_ACCESS_KEY_ID", "").strip()
-R2_SECRET_ACCESS_KEY = os.getenv("R2_SECRET_ACCESS_KEY", "").strip()
-R2_BUCKET_NAME = os.getenv("R2_BUCKET_NAME", "").strip()
-
-_default_r2_endpoint = (
-    f"https://{R2_ACCOUNT_ID}.r2.cloudflarestorage.com"
-    if R2_ACCOUNT_ID
-    else ""
+MONGODB_MODEL_FILES_BUCKET = (
+    os.getenv("MONGODB_MODEL_FILES_BUCKET", "model_files").strip() or "model_files"
 )
-R2_ENDPOINT_URL = (os.getenv("R2_ENDPOINT_URL", _default_r2_endpoint).strip() or _default_r2_endpoint)
 
 
 def use_cloud_storage() -> bool:
-    """Use MongoDB + R2 when all required cloud settings are present."""
-    return bool(
-        MONGODB_URI
-        and R2_ACCESS_KEY_ID
-        and R2_SECRET_ACCESS_KEY
-        and R2_BUCKET_NAME
-    )
+    """Use MongoDB when a connection string is configured."""
+    return bool(MONGODB_URI)
 
 
-R2_MODELS_KEY_PREFIX = "models/"
+MONGODB_MODELS_KEY_PREFIX = "models/"
 
-# Cloudflare R2 free-tier application caps
-R2_APPLICATION_QUOTA_BYTES = 8 * 1024 * 1024 * 1024  # 8 GB — maximum total storage
-R2_MAX_MODEL_FILE_BYTES = 100 * 1024 * 1024  # 100 MB — maximum individual upload
+# Atlas M0 free tier — 512 MB total cluster storage (metadata + model files)
+MONGODB_APPLICATION_QUOTA_BYTES = 512 * 1024 * 1024
+MONGODB_MAX_MODEL_FILE_BYTES = 48 * 1024 * 1024  # 48 MB — maximum single .pkl upload
 
-R2_STORAGE_WARNING_BYTES = 7 * 1024 * 1024 * 1024  # 7 GB — warn before limit
-R2_STORAGE_CRITICAL_BYTES = int(7.5 * 1024 * 1024 * 1024)  # 7.5 GB — block new uploads
-
-R2_CLASS_A_MONTHLY_LIMIT = 800_000
-R2_CLASS_A_WARNING_OPS = 700_000
-
-R2_CLASS_B_MONTHLY_LIMIT = 8_000_000
-R2_CLASS_B_WARNING_OPS = 7_000_000
+MONGODB_STORAGE_WARNING_BYTES = 448 * 1024 * 1024  # 448 MB — warn before limit
+MONGODB_STORAGE_CRITICAL_BYTES = 480 * 1024 * 1024  # 480 MB — block new uploads
 
 
 def model_storage_key(model_id: str) -> str:
-    """R2 object key for a saved model pipeline."""
-    return f"{R2_MODELS_KEY_PREFIX}{model_id}.pkl"
+    """Logical storage key for a saved model pipeline (GridFS filename)."""
+    return f"{MONGODB_MODELS_KEY_PREFIX}{model_id}.pkl"
 
 
 # =========================================================
